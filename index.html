@@ -630,6 +630,17 @@
   </div>
 </div>
 
+<!-- MODAL: escolher o modelo da conta em imagem -->
+<div class="modal-overlay hidden" id="extModal" style="z-index:75">
+  <div class="modal">
+    <h2>Enviar conta em imagem</h2>
+    <p class="modal-sub">Escolha o modelo.</p>
+    <button class="modal-btn" id="extCorrido">🧮 Conta corrida (soma e desconta)</button>
+    <button class="modal-btn" id="extSeparado">📑 <span id="extSepLbl">Vendas e pagamentos separados</span></button>
+    <button class="modal-btn ghost" id="extFechar">Fechar</button>
+  </div>
+</div>
+
 <!-- MODAL: pagamento -->
 <div class="modal-overlay hidden" id="pagModal" style="z-index:75">
   <div class="modal">
@@ -2559,122 +2570,134 @@ function makeExtratoImg(b){
    ───────────
    TOTAL 17.600
    Começa pelo lado maior (o que se deve) e desconta o outro lado.
-   Conta grande sai em várias folhas (1/2, 2/2...) com a letra maior. */
-const EXT_ZOOM=1.25;                 // aumento da letra quando divide em folhas
+   Conta grande sai em duas folhas (1/2, 2/2) com a letra maior, sem repetir
+   nenhum valor de uma folha pra outra. */
+const EXT_ZOOMS=[1.25,1.2,1.15,1.1,1.05,1,0.95,0.9]; // letra: usa a maior que couber
+const EXT_ALT=1920;                  // altura máxima de cada folha (tela de celular 9:16)
+const EXT={PADX:60, ROWH:72, NUM:44, LBL:36, TOTF:36, TOPO:180, TOPOSEC:220, TOPO2:40, HTOT:100, HFIM:120, HCONT:94};
 function fmtFolha(n){
   const r=Math.round(n*100)/100;
   const inteiro=Math.abs(r-Math.round(r))<0.005;
   return r.toLocaleString('pt-BR',{minimumFractionDigits:inteiro?0:2,maximumFractionDigits:inteiro?0:2});
 }
-// devolve uma lista de canvas (uma por folha)
+function rotuloExtrato(m){
+  const t=semEmoji(m.titulo), d=dataCurta(m.data);
+  return (!t || ['adiantamento','pagamento','compra','sem título'].includes(t.toLowerCase())) ? d : d+'  '+t;
+}
+const itemExtrato=(m,sinal)=>({sinal,valor:m.valor,lbl:rotuloExtrato(m),h:EXT.ROWH});
+const totalExtrato=(valor)=>({total:true,valor,h:EXT.HTOT});
+const alturaExtrato=(l)=>l.reduce((a,i)=>a+i.h,0);
+// separa uma lista em folhas; o total nunca fica sozinho numa folha
+function paginarExtrato(lista,topo1,lim){
+  const fs=[[]]; let usado=topo1;
+  lista.forEach((it,k)=>{
+    const prox=lista[k+1], comTot=!!(prox && prox.total);
+    const junto=comTot ? it.h+prox.h : it.h;
+    const fim=(k+(comTot?2:1)>=lista.length) ? EXT.HFIM : EXT.HCONT;
+    if(!it.total && fs[fs.length-1].length && usado+junto+fim>lim){ fs.push([]); usado=EXT.TOPO2; }
+    fs[fs.length-1].push(it); usado+=it.h;
+  });
+  return fs;
+}
+// mesma quantidade de folhas, mas com as linhas bem distribuídas
+function equilibrarExtrato(lista,topo1,HL){
+  let melhor=paginarExtrato(lista,topo1,HL);
+  for(let lim=HL-EXT.ROWH/2; lim>HL/2; lim-=EXT.ROWH/2){
+    const t=paginarExtrato(lista,topo1,lim);
+    if(t.length>melhor.length) break;
+    melhor=t;
+  }
+  return melhor;
+}
+/* Conta corrida: soma em cima, desconta embaixo. Devolve lista de canvas (uma por folha). */
 function makeExtratoFolha(b){
   const c=contaDe(b.id);
-  const P=PNG_THEMES[pngTheme]||PNG_THEMES.escuro;
-  const ord=(l)=>l.slice().sort((a,b)=>a.data-b.data);
-  const compras=comprasDetalhadas(c);
-  const pags=ord(c.pags);
+  const pags=c.pags.slice().sort((a,b)=>a.data-b.data), compras=comprasDetalhadas(c);
   // lado de cima = o maior; embaixo desconta o outro
   const pagosPrimeiro = c.pago > c.vendido + 0.005;
   const cima  = pagosPrimeiro ? pags : compras;
   const baixo = pagosPrimeiro ? compras : pags;
-  const totCima = pagosPrimeiro ? c.pago : c.vendido;
-  const resto = Math.abs(c.saldo);
-  const genericos=['adiantamento','pagamento','compra','sem título'];
-  const rotulo=(m)=>{
-    const t=semEmoji(m.titulo);
-    const d=dataCurta(m.data);
-    return (!t || genericos.includes(t.toLowerCase())) ? d : d+'  '+t;
-  };
-  const PADX=60, ROWH=72, NUM=44, LBL=36, TOTF=36;
-  const TOPO=180, TOPO2=40, HTOT=28+ROWH, HFIM=70+50, HCONT=64+30;
+  const itCima=cima.map((m,i)=>itemExtrato(m,i>0?'+':''));
+  if(!itCima.length) itCima.push({sinal:'',valor:0,lbl:'',h:EXT.ROWH});
+  if(cima.length>1) itCima.push(totalExtrato(pagosPrimeiro ? c.pago : c.vendido));
+  const itBaixo=baixo.map(m=>itemExtrato(m,'−'));
+  if(baixo.length) itBaixo.push(totalExtrato(Math.abs(c.saldo)));
+  const tudo=[...itCima,...itBaixo];
+  const pg=(fs)=>fs.map((itens,k)=>({itens,topo:k?EXT.TOPO2:EXT.TOPO,cab:k===0}));
+
+  // cabe numa folha 3:4? sai inteira
+  if(EXT.TOPO+alturaExtrato(tudo)+EXT.HFIM<=1440) return desenharExtrato(b,c,pg([tudo]),1);
+  // senão, duas folhas com a maior letra que couber (de preferência soma numa, descontos na outra)
+  for(const Z of EXT_ZOOMS){
+    const HL=EXT_ALT/Z;
+    if(itBaixo.length && EXT.TOPO+alturaExtrato(itCima)+EXT.HCONT<=HL && EXT.TOPO2+alturaExtrato(itBaixo)+EXT.HFIM<=HL)
+      return desenharExtrato(b,c,pg([itCima,itBaixo]),Z);
+    const fs=equilibrarExtrato(tudo,EXT.TOPO,HL);
+    if(fs.length<=2) return desenharExtrato(b,c,pg(fs),Z);
+  }
+  // conta enorme: não cabe em duas sem a letra ficar pequena
+  return desenharExtrato(b,c,pg(equilibrarExtrato(tudo,EXT.TOPO,EXT_ALT)),1);
+}
+/* Separado: uma página só com as vendas e outra só com os pagamentos (cada uma com seu total). */
+function makeExtratoSeparado(b){
+  const c=contaDe(b.id);
+  const pags=c.pags.slice().sort((a,b)=>a.data-b.data), compras=comprasDetalhadas(c);
+  const lista=(l,tot)=>[...l.map((m,i)=>itemExtrato(m,i>0?'+':'')), ...(l.length>1?[totalExtrato(tot)]:[])];
+  const secs=[
+    {nome:grupoDe(b)==='clientes'?'Vendas':'Adiantamentos', itens:lista(compras,c.vendido)},
+    {nome:'Pagamentos', itens:lista(pags,c.pago)}
+  ].filter(s=>s.itens.length);
+  const Z=EXT_ZOOMS.find(z=>secs.every(s=>EXT.TOPOSEC+alturaExtrato(s.itens)+EXT.HFIM<=EXT_ALT/z)) || 1;
+  const folhas=secs.flatMap(s=>{
+    const fs=equilibrarExtrato(s.itens,EXT.TOPOSEC,EXT_ALT/Z);
+    return fs.map((itens,k)=>({itens,topo:k?EXT.TOPO2:EXT.TOPOSEC,cab:k===0,sec:k?'':s.nome,continua:k<fs.length-1}));
+  });
+  return desenharExtrato(b,c,folhas,Z,true);
+}
+function desenharExtrato(b,c,folhas,Z,separado){
+  const {PADX,ROWH,NUM,LBL,TOTF}=EXT;
+  const P=PNG_THEMES[pngTheme]||PNG_THEMES.escuro;
   // números encostados à esquerda: a coluna tem só a largura do maior número,
   // assim sobra o resto da folha para a descrição
   const mx=document.createElement('canvas').getContext('2d');
   mx.font=`800 ${NUM}px ${PNG_FONT}`;
-  const wNum=Math.max(...[...cima,...baixo].map(m=>mx.measureText(fmtFolha(m.valor)).width), mx.measureText(fmtFolha(totCima)).width, mx.measureText(fmtFolha(resto)).width);
+  const wNum=Math.max(...folhas.flatMap(f=>f.itens).map(i=>mx.measureText(fmtFolha(i.valor)).width));
   const colSinal=PADX+14;
   const colNum=Math.ceil(PADX+38+wNum);
   const colLbl=colNum+30;
-
-  // a conta inteira como lista de linhas
-  const itCima=cima.map((m,i)=>({sinal:i>0?'+':'',valor:m.valor,lbl:rotulo(m),h:ROWH}));
-  if(!itCima.length) itCima.push({sinal:'',valor:0,lbl:'',h:ROWH});
-  if(cima.length>1) itCima.push({total:true,valor:totCima,h:HTOT});
-  const itBaixo=baixo.map(m=>({sinal:'−',valor:m.valor,lbl:rotulo(m),h:ROWH}));
-  if(baixo.length) itBaixo.push({total:true,valor:resto,h:HTOT});
-  const altura=(l)=>l.reduce((a,i)=>a+i.h,0);
-
-  // cabe numa folha 3:4? sai igual sempre foi; senão divide e aumenta a letra
-  let folhas=[[...itCima,...itBaixo]], Z=1;
-  if(TOPO+altura(folhas[0])+HFIM>1440){
-    Z=EXT_ZOOM;
-    const HL=1440/Z;
-    // separa em folhas; o total nunca fica sozinho numa folha
-    const paginar=(lista,topo1,lim)=>{
-      const fs=[[]]; let usado=topo1;
-      lista.forEach((it,k)=>{
-        const prox=lista[k+1];
-        const junto=(prox && prox.total) ? it.h+prox.h : it.h;
-        const fim=(k+(prox&&prox.total?2:1)>=lista.length) ? HFIM : HCONT;
-        const atual=fs[fs.length-1];
-        if(!it.total && atual.length && usado+junto+fim>lim){ fs.push([]); usado=TOPO2; }
-        fs[fs.length-1].push(it); usado+=it.h;
-      });
-      return fs;
-    };
-    // mesma quantidade de folhas, mas com as linhas bem distribuídas
-    const equilibrar=(lista,topo1)=>{
-      let melhor=paginar(lista,topo1,HL);
-      for(let lim=HL-ROWH/2; lim>HL/2; lim-=ROWH/2){
-        const t=paginar(lista,topo1,lim);
-        if(t.length>melhor.length) break;
-        melhor=t;
-      }
-      return melhor;
-    };
-    const corrido=equilibrar([...itCima,...itBaixo],TOPO);
-    folhas=corrido;
-    if(itBaixo.length){
-      // de preferência: soma numa folha, descontos na outra (repetindo o TOTAL no começo)
-      const sep=[...equilibrar(itCima,TOPO), ...equilibrar([{total:true,semTraco:true,valor:totCima,h:ROWH},...itBaixo],TOPO2)];
-      if(sep.length<=corrido.length) folhas=sep;
-    }
-  }
   const tot=folhas.length;
   const F=caixaFinal(c);
-
   const claroF=fundoClaro(P);
   // números dos lançamentos em preto; só os totais (e os traços) em azul
   const tinta=claroF?'#1b4f9c':'#60a5fa';
   const preto=claroF?'#111111':P.ink;
   const W=1080/Z;
-  return folhas.map((itens,k)=>{
-    const primeira=k===0, ultima=k===tot-1;
-    const H=1440/Z;
-    const cv=document.createElement('canvas'); cv.width=1080; cv.height=1440;
+  // todas as folhas com a mesma altura: a da mais cheia (no mínimo 3:4)
+  const H=Math.max(1440/Z, ...folhas.map((f,k)=>f.topo+alturaExtrato(f.itens)+(k===tot-1?EXT.HFIM:EXT.HCONT)));
+  return folhas.map((f,k)=>{
+    const ultima=k===tot-1;
+    const cv=document.createElement('canvas'); cv.width=1080; cv.height=Math.round(H*Z);
     const x=cv.getContext('2d');
     x.scale(Z,Z);
-    x.fillStyle=P.paper; x.fillRect(0,0,W,H);
-    if(P.rule){ x.strokeStyle=P.rule; x.lineWidth=1.5; for(let ry=primeira?200:TOPO2+20; ry<H; ry+=ROWH/2){ x.beginPath(); x.moveTo(0,ry); x.lineTo(W,ry); x.stroke(); } }
+    x.fillStyle=P.paper; x.fillRect(0,0,W,H+1);
+    if(P.rule){ x.strokeStyle=P.rule; x.lineWidth=1.5; for(let ry=f.topo+20; ry<H; ry+=ROWH/2){ x.beginPath(); x.moveTo(0,ry); x.lineTo(W,ry); x.stroke(); } }
     if(P.margin){ x.strokeStyle=P.margin; x.lineWidth=2; x.beginPath(); x.moveTo(40,0); x.lineTo(40,H); x.stroke(); }
-    let y=TOPO2;
-    if(primeira){
-      // cabeçalho (só na 1ª folha): nome e data
+    if(f.cab){
+      // cabeçalho: nome e data
       x.fillStyle=P.ink; x.font=`700 34px ${PNG_FONT}`; x.textAlign='right';
-      const dt=new Date().toLocaleDateString('pt-BR')+(tot>1?` · 1/${tot}`:'');
+      const dt=new Date().toLocaleDateString('pt-BR')+(tot>1&&!separado?` · ${k+1}/${tot}`:'');
       x.fillText(dt,W-PADX,110);
       const wDt=x.measureText(dt).width;
       x.textAlign='left'; x.font=`800 50px ${PNG_FONT}`;
       x.fillText(cortaTexto(x,semEmoji(b.nome),W-2*PADX-wDt-30),PADX,114);
-      y=TOPO;
+      if(f.sec){ x.fillStyle=tinta; x.font=`800 42px ${PNG_FONT}`; x.fillText(f.sec,PADX,190); }
     }
-    itens.forEach(it=>{
+    let y=f.topo;
+    f.itens.forEach(it=>{
       if(it.total){
-        if(!it.semTraco){
-          y+=28;
-          x.strokeStyle=tinta; x.lineWidth=4;
-          x.beginPath(); x.moveTo(PADX,y); x.lineTo(colNum+30,y); x.stroke();
-        }
+        y+=28;
+        x.strokeStyle=tinta; x.lineWidth=4;
+        x.beginPath(); x.moveTo(PADX,y); x.lineTo(colNum+30,y); x.stroke();
         y+=ROWH;
         // TOTAL escrito depois do número (assim não ocupa espaço na frente)
         x.fillStyle=tinta; x.textAlign='right'; x.font=`800 ${NUM}px ${PNG_FONT}`;
@@ -2701,11 +2724,11 @@ function makeExtratoFolha(b){
       y+=70;
       x.textAlign='left'; x.fillStyle=P.muted; x.font=`700 38px ${PNG_FONT}`;
       x.fillText(F.rot+': '+F.val,PADX,y);
-    }else{
+    }else if(!separado || f.continua){
       x.textAlign='right'; x.fillStyle=P.ink; x.font=`800 34px ${PNG_FONT}`;
-      x.fillText((primeira?'':`${k+1}/${tot} · `)+'continua →',W-PADX,y+64);
+      x.fillText((f.cab||separado?'':`${k+1}/${tot} · `)+'continua →',W-PADX,y+64);
     }
-    if(ultima && tot>1){
+    if(ultima && tot>1 && !separado){
       // número da última folha no rodapé, longe das descrições
       x.textAlign='right'; x.fillStyle=P.ink; x.font=`700 28px ${PNG_FONT}`;
       x.fillText(`${k+1}/${tot}`,W-PADX,H-22);
@@ -2714,6 +2737,7 @@ function makeExtratoFolha(b){
   });
 }
 async function enviarExtratoImg(canvases,b,suf){
+  if(window.compartilharImagensApk) return window.compartilharImagensApk(canvases,semEmoji(b.nome)||'conta',suf); // dentro do APK
   const blobs=await Promise.all(canvases.map(cv=>canvasBlob(cv,'image/jpeg',0.9)));
   if(blobs.some(bl=>!bl)){ toast('Erro ao gerar imagem'); return; }
   const base=(semEmoji(b.nome)||'conta').replace(/[^\wÀ-ſ]+/g,'_')+suf;
@@ -2733,8 +2757,18 @@ document.getElementById('contaImgFolha').onclick=()=>{
   const b=bandeiras.find(x=>x.id===contaAberta);
   if(!b) return;
   if(contaDe(b.id).movs.length===0){ toast('Conta sem lançamentos'); return; }
-  enviarExtratoImg(makeExtratoFolha(b),b,'_conta');
+  document.getElementById('extSepLbl').textContent=(grupoDe(b)==='clientes'?'Vendas':'Adiantamentos')+' e pagamentos separados';
+  extModal.classList.remove('hidden');
 };
+const extModal=document.getElementById('extModal');
+function enviarModeloExtrato(fn,suf){
+  extModal.classList.add('hidden');
+  const b=bandeiras.find(x=>x.id===contaAberta);
+  if(b) enviarExtratoImg(fn(b),b,suf);
+}
+document.getElementById('extCorrido').onclick=()=>enviarModeloExtrato(makeExtratoFolha,'_conta');
+document.getElementById('extSeparado').onclick=()=>enviarModeloExtrato(makeExtratoSeparado,'_separado');
+document.getElementById('extFechar').onclick=()=>extModal.classList.add('hidden');
 document.getElementById('contaImg').onclick=async()=>{
   const b=bandeiras.find(x=>x.id===contaAberta);
   if(!b) return;

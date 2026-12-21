@@ -62,21 +62,16 @@
     }catch(e){ say('Erro ao compartilhar'); }
   };
 
-  // Extrato estilo FOLHA (conta à mão) -> compartilhar
-  var bFolha = document.getElementById('contaImgFolha');
-  if (bFolha) bFolha.onclick = async function(){
+  // Conta em imagem (corrida ou separada) -> o index.html chama esta função dentro do APK
+  window.compartilharImagensApk = async function(canvases, nomeConta, suf){
     try{
-      var b = bandeiras.find(function(x){ return x.id === contaAberta; });
-      if(!b) return;
-      if(contaDe(b.id).movs.length === 0){ say('Conta sem lançamentos'); return; }
-      var canvases = [].concat(makeExtratoFolha(b));
-      var carimbo = Date.now(), uris = [];
-      var nome = (semEmoji(b.nome)||'conta').normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^\w]+/g,'_') + '_conta_' + carimbo;
+      var uris = [];
+      var nome = nomeConta.normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^\w]+/g,'_') + suf + '_' + Date.now();
       for (var k = 0; k < canvases.length; k++){
         var base64 = canvases[k].toDataURL('image/jpeg', 0.9).split(',')[1];
         uris.push(await writeCache(nome + (canvases.length > 1 ? '_' + (k+1) : '') + '.jpg', base64));
       }
-      await Share.share({ files: uris, title:'Conta ' + b.nome });
+      await Share.share({ files: uris, title:'Conta ' + nomeConta });
     }catch(e){ say('Erro ao compartilhar'); }
   };
 
