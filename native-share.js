@@ -69,11 +69,14 @@
       var b = bandeiras.find(function(x){ return x.id === contaAberta; });
       if(!b) return;
       if(contaDe(b.id).movs.length === 0){ say('Conta sem lançamentos'); return; }
-      var cv = makeExtratoFolha(b);
-      var base64 = cv.toDataURL('image/jpeg', 0.9).split(',')[1];
-      var nome = (semEmoji(b.nome)||'conta').normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^\w]+/g,'_') + '_conta_' + Date.now() + '.jpg';
-      var uri = await writeCache(nome, base64);
-      await Share.share({ files:[uri], title:'Conta ' + b.nome });
+      var canvases = [].concat(makeExtratoFolha(b));
+      var carimbo = Date.now(), uris = [];
+      var nome = (semEmoji(b.nome)||'conta').normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^\w]+/g,'_') + '_conta_' + carimbo;
+      for (var k = 0; k < canvases.length; k++){
+        var base64 = canvases[k].toDataURL('image/jpeg', 0.9).split(',')[1];
+        uris.push(await writeCache(nome + (canvases.length > 1 ? '_' + (k+1) : '') + '.jpg', base64));
+      }
+      await Share.share({ files: uris, title:'Conta ' + b.nome });
     }catch(e){ say('Erro ao compartilhar'); }
   };
 

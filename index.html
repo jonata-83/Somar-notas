@@ -2558,12 +2558,15 @@ function makeExtratoImg(b){
    -    1.500   28/11 Frete
    ───────────
    TOTAL 17.600
-   Começa pelo lado maior (o que se deve) e desconta o outro lado. */
+   Começa pelo lado maior (o que se deve) e desconta o outro lado.
+   Conta grande sai em várias folhas (1/2, 2/2...) com a letra maior. */
+const EXT_ZOOM=1.25;                 // aumento da letra quando divide em folhas
 function fmtFolha(n){
   const r=Math.round(n*100)/100;
   const inteiro=Math.abs(r-Math.round(r))<0.005;
   return r.toLocaleString('pt-BR',{minimumFractionDigits:inteiro?0:2,maximumFractionDigits:inteiro?0:2});
 }
+// devolve uma lista de canvas (uma por folha)
 function makeExtratoFolha(b){
   const c=contaDe(b.id);
   const P=PNG_THEMES[pngTheme]||PNG_THEMES.escuro;
@@ -2582,7 +2585,8 @@ function makeExtratoFolha(b){
     const d=dataCurta(m.data);
     return (!t || genericos.includes(t.toLowerCase())) ? d : d+'  '+t;
   };
-  const W=1080, PADX=60, ROWH=72, NUM=44, LBL=36, TOTF=36;
+  const PADX=60, ROWH=72, NUM=44, LBL=36, TOTF=36;
+  const TOPO=180, TOPO2=40, HTOT=28+ROWH, HFIM=70+50, HCONT=64+30;
   // números encostados à esquerda: a coluna tem só a largura do maior número,
   // assim sobra o resto da folha para a descrição
   const mx=document.createElement('canvas').getContext('2d');
@@ -2591,86 +2595,138 @@ function makeExtratoFolha(b){
   const colSinal=PADX+14;
   const colNum=Math.ceil(PADX+38+wNum);
   const colLbl=colNum+30;
-  const linhasTot = cima.length + 2 + baixo.length + 2;
-  const H=Math.max(1440, 200 + linhasTot*ROWH + 260);
-  const cv=document.createElement('canvas'); cv.width=W; cv.height=H;
-  const x=cv.getContext('2d');
-  x.fillStyle=P.paper; x.fillRect(0,0,W,H);
-  if(P.rule){ x.strokeStyle=P.rule; x.lineWidth=1.5; for(let ry=200; ry<H; ry+=ROWH/2){ x.beginPath(); x.moveTo(0,ry); x.lineTo(W,ry); x.stroke(); } }
-  if(P.margin){ x.strokeStyle=P.margin; x.lineWidth=2; x.beginPath(); x.moveTo(40,0); x.lineTo(40,H); x.stroke(); }
-  // números dos lançamentos em preto; só os totais (e os traços) em azul
-  const claroF=fundoClaro(P);
-  const tinta=claroF?'#1b4f9c':'#60a5fa';
-  const preto=claroF?'#111111':P.ink, neg=preto;
-  let y=70;
-  // cabeçalho: nome e data
-  x.fillStyle=P.ink; x.font=`700 34px ${PNG_FONT}`; x.textAlign='right';
-  const dt=new Date().toLocaleDateString('pt-BR');
-  x.fillText(dt,W-PADX,y+40);
-  const wDt=x.measureText(dt).width;
-  x.textAlign='left'; x.font=`800 50px ${PNG_FONT}`;
-  x.fillText(cortaTexto(x,semEmoji(b.nome),W-2*PADX-wDt-30),PADX,y+44);
-  y+=110;
-  const linha=(sinal,valor,lbl,cor,negrito)=>{
-    y+=ROWH;
-    x.fillStyle=cor;
-    x.font=`${negrito?800:600} ${NUM}px ${PNG_FONT}`;
-    if(sinal){ x.textAlign='center'; x.fillText(sinal,colSinal,y); }
-    x.textAlign='right'; x.fillText(fmtFolha(valor),colNum,y);
-    if(lbl){
-      x.textAlign='left'; x.fillStyle=P.ink; x.font=`600 ${LBL}px ${PNG_FONT}`;
-      // descrição comprida: diminui a letra antes de cortar com "…"
-      const maxW=W-PADX-colLbl;
-      let fs=LBL;
-      while(fs>28 && x.measureText(lbl).width>maxW){ fs-=2; x.font=`600 ${fs}px ${PNG_FONT}`; }
-      x.fillText(cortaTexto(x,lbl,maxW),colLbl,y-6);
+
+  // a conta inteira como lista de linhas
+  const itCima=cima.map((m,i)=>({sinal:i>0?'+':'',valor:m.valor,lbl:rotulo(m),h:ROWH}));
+  if(!itCima.length) itCima.push({sinal:'',valor:0,lbl:'',h:ROWH});
+  if(cima.length>1) itCima.push({total:true,valor:totCima,h:HTOT});
+  const itBaixo=baixo.map(m=>({sinal:'−',valor:m.valor,lbl:rotulo(m),h:ROWH}));
+  if(baixo.length) itBaixo.push({total:true,valor:resto,h:HTOT});
+  const altura=(l)=>l.reduce((a,i)=>a+i.h,0);
+
+  // cabe numa folha 3:4? sai igual sempre foi; senão divide e aumenta a letra
+  let folhas=[[...itCima,...itBaixo]], Z=1;
+  if(TOPO+altura(folhas[0])+HFIM>1440){
+    Z=EXT_ZOOM;
+    const HL=1440/Z;
+    // separa em folhas; o total nunca fica sozinho numa folha
+    const paginar=(lista,topo1,lim)=>{
+      const fs=[[]]; let usado=topo1;
+      lista.forEach((it,k)=>{
+        const prox=lista[k+1];
+        const junto=(prox && prox.total) ? it.h+prox.h : it.h;
+        const fim=(k+(prox&&prox.total?2:1)>=lista.length) ? HFIM : HCONT;
+        const atual=fs[fs.length-1];
+        if(!it.total && atual.length && usado+junto+fim>lim){ fs.push([]); usado=TOPO2; }
+        fs[fs.length-1].push(it); usado+=it.h;
+      });
+      return fs;
+    };
+    // mesma quantidade de folhas, mas com as linhas bem distribuídas
+    const equilibrar=(lista,topo1)=>{
+      let melhor=paginar(lista,topo1,HL);
+      for(let lim=HL-ROWH/2; lim>HL/2; lim-=ROWH/2){
+        const t=paginar(lista,topo1,lim);
+        if(t.length>melhor.length) break;
+        melhor=t;
+      }
+      return melhor;
+    };
+    const corrido=equilibrar([...itCima,...itBaixo],TOPO);
+    folhas=corrido;
+    if(itBaixo.length){
+      // de preferência: soma numa folha, descontos na outra (repetindo o TOTAL no começo)
+      const sep=[...equilibrar(itCima,TOPO), ...equilibrar([{total:true,semTraco:true,valor:totCima,h:ROWH},...itBaixo],TOPO2)];
+      if(sep.length<=corrido.length) folhas=sep;
     }
-  };
-  const traco=()=>{
-    y+=28;
-    x.strokeStyle=tinta; x.lineWidth=4;
-    x.beginPath(); x.moveTo(PADX,y); x.lineTo(colNum+30,y); x.stroke();
-  };
-  const total=(valor)=>{
-    y+=ROWH;
-    // TOTAL escrito depois do número (assim não ocupa espaço na frente)
-    x.fillStyle=tinta; x.textAlign='right'; x.font=`800 ${NUM}px ${PNG_FONT}`;
-    x.fillText(fmtFolha(valor),colNum,y);
-    x.textAlign='left'; x.font=`800 ${TOTF}px ${PNG_FONT}`;
-    x.fillText('TOTAL',colLbl,y-4);
-  };
-  // bloco de cima (soma)
-  if(!cima.length) linha('',0,'',preto,false);
-  cima.forEach((m,i)=>linha(i>0?'+':'',m.valor,rotulo(m),preto,false));
-  if(cima.length>1){ traco(); total(totCima); }
-  // bloco de baixo (desconta)
-  baixo.forEach(m=>linha('−',m.valor,rotulo(m),neg,false));
-  if(baixo.length){ traco(); total(resto); }
-  // situação final, pequeno embaixo
-  const F=caixaFinal(c);
-  y+=70;
-  x.textAlign='left'; x.fillStyle=P.muted; x.font=`700 38px ${PNG_FONT}`;
-  x.fillText(F.rot+': '+F.val,PADX,y);
-  const hFinal=Math.max(1440, Math.ceil(y+80));
-  if(hFinal<H){
-    const c2=document.createElement('canvas'); c2.width=W; c2.height=hFinal;
-    c2.getContext('2d').drawImage(cv,0,0);
-    return c2;
   }
-  return cv;
+  const tot=folhas.length;
+  const F=caixaFinal(c);
+
+  const claroF=fundoClaro(P);
+  // números dos lançamentos em preto; só os totais (e os traços) em azul
+  const tinta=claroF?'#1b4f9c':'#60a5fa';
+  const preto=claroF?'#111111':P.ink;
+  const W=1080/Z;
+  return folhas.map((itens,k)=>{
+    const primeira=k===0, ultima=k===tot-1;
+    const H=1440/Z;
+    const cv=document.createElement('canvas'); cv.width=1080; cv.height=1440;
+    const x=cv.getContext('2d');
+    x.scale(Z,Z);
+    x.fillStyle=P.paper; x.fillRect(0,0,W,H);
+    if(P.rule){ x.strokeStyle=P.rule; x.lineWidth=1.5; for(let ry=primeira?200:TOPO2+20; ry<H; ry+=ROWH/2){ x.beginPath(); x.moveTo(0,ry); x.lineTo(W,ry); x.stroke(); } }
+    if(P.margin){ x.strokeStyle=P.margin; x.lineWidth=2; x.beginPath(); x.moveTo(40,0); x.lineTo(40,H); x.stroke(); }
+    let y=TOPO2;
+    if(primeira){
+      // cabeçalho (só na 1ª folha): nome e data
+      x.fillStyle=P.ink; x.font=`700 34px ${PNG_FONT}`; x.textAlign='right';
+      const dt=new Date().toLocaleDateString('pt-BR')+(tot>1?` · 1/${tot}`:'');
+      x.fillText(dt,W-PADX,110);
+      const wDt=x.measureText(dt).width;
+      x.textAlign='left'; x.font=`800 50px ${PNG_FONT}`;
+      x.fillText(cortaTexto(x,semEmoji(b.nome),W-2*PADX-wDt-30),PADX,114);
+      y=TOPO;
+    }
+    itens.forEach(it=>{
+      if(it.total){
+        if(!it.semTraco){
+          y+=28;
+          x.strokeStyle=tinta; x.lineWidth=4;
+          x.beginPath(); x.moveTo(PADX,y); x.lineTo(colNum+30,y); x.stroke();
+        }
+        y+=ROWH;
+        // TOTAL escrito depois do número (assim não ocupa espaço na frente)
+        x.fillStyle=tinta; x.textAlign='right'; x.font=`800 ${NUM}px ${PNG_FONT}`;
+        x.fillText(fmtFolha(it.valor),colNum,y);
+        x.textAlign='left'; x.font=`800 ${TOTF}px ${PNG_FONT}`;
+        x.fillText('TOTAL',colLbl,y-4);
+        return;
+      }
+      y+=ROWH;
+      x.fillStyle=preto; x.font=`600 ${NUM}px ${PNG_FONT}`;
+      if(it.sinal){ x.textAlign='center'; x.fillText(it.sinal,colSinal,y); }
+      x.textAlign='right'; x.fillText(fmtFolha(it.valor),colNum,y);
+      if(it.lbl){
+        x.textAlign='left'; x.fillStyle=P.ink; x.font=`600 ${LBL}px ${PNG_FONT}`;
+        // descrição comprida: diminui a letra antes de cortar com "…"
+        const maxW=W-PADX-colLbl;
+        let fs=LBL;
+        while(fs>28/Z && x.measureText(it.lbl).width>maxW){ fs-=2; x.font=`600 ${fs}px ${PNG_FONT}`; }
+        x.fillText(cortaTexto(x,it.lbl,maxW),colLbl,y-6);
+      }
+    });
+    if(ultima){
+      // situação final, pequeno embaixo
+      y+=70;
+      x.textAlign='left'; x.fillStyle=P.muted; x.font=`700 38px ${PNG_FONT}`;
+      x.fillText(F.rot+': '+F.val,PADX,y);
+    }else{
+      x.textAlign='right'; x.fillStyle=P.ink; x.font=`800 34px ${PNG_FONT}`;
+      x.fillText((primeira?'':`${k+1}/${tot} · `)+'continua →',W-PADX,y+64);
+    }
+    if(ultima && tot>1){
+      // número da última folha no rodapé, longe das descrições
+      x.textAlign='right'; x.fillStyle=P.ink; x.font=`700 28px ${PNG_FONT}`;
+      x.fillText(`${k+1}/${tot}`,W-PADX,H-22);
+    }
+    return cv;
+  });
 }
-async function enviarExtratoImg(cv,b,suf){
-  const blob=await canvasBlob(cv,'image/jpeg',0.9);
-  if(!blob){ toast('Erro ao gerar imagem'); return; }
-  const nome=(semEmoji(b.nome)||'conta').replace(/[^\wÀ-ſ]+/g,'_')+suf+'.jpg';
-  const file=new File([blob],nome,{type:'image/jpeg'});
-  if(navigator.canShare && navigator.canShare({files:[file]})){
-    try{ await navigator.share({files:[file],title:'Extrato '+b.nome}); }catch(e){}
+async function enviarExtratoImg(canvases,b,suf){
+  const blobs=await Promise.all(canvases.map(cv=>canvasBlob(cv,'image/jpeg',0.9)));
+  if(blobs.some(bl=>!bl)){ toast('Erro ao gerar imagem'); return; }
+  const base=(semEmoji(b.nome)||'conta').replace(/[^\wÀ-ſ]+/g,'_')+suf;
+  const files=blobs.map((bl,k)=>new File([bl],base+(blobs.length>1?'_'+(k+1):'')+'.jpg',{type:'image/jpeg'}));
+  if(navigator.canShare && navigator.canShare({files})){
+    try{ await navigator.share({files,title:'Extrato '+b.nome}); }catch(e){}
   }else{
-    const a=document.createElement('a');
-    a.href=URL.createObjectURL(file); a.download=nome; a.click();
-    setTimeout(()=>URL.revokeObjectURL(a.href),1500);
-    toast('Imagem baixada — envie pelo WhatsApp');
+    files.forEach((f,k)=>setTimeout(()=>{
+      const a=document.createElement('a');
+      a.href=URL.createObjectURL(f); a.download=f.name; a.click();
+      setTimeout(()=>URL.revokeObjectURL(a.href),1500);
+    },k*400));
+    toast(files.length>1 ? `${files.length} imagens baixadas — envie pelo WhatsApp` : 'Imagem baixada — envie pelo WhatsApp');
   }
 }
 document.getElementById('contaImgFolha').onclick=()=>{
