@@ -720,11 +720,14 @@ function parseQtd(qtd, depois){
   if(/^\s*m(?:³|3)/i.test(depois||'') && /^[+-]?\d+\.\d+$/.test(qtd)) return parseFloat(qtd);
   return parseBrNum(qtd);
 }
+// "x" de multiplicação ou medida (x120, 3x8, 80cmx210). O "x" no fim de uma
+// palavra ("pix 22/12", "box 3", "Félix 10") não é multiplicação: a linha soma normal.
+const RX_TEM_X=/(?:^|[^a-zà-ÿ])(?:cm|mm|mts?|m|und?|p[cç])?x\s*\d/i;
 const RX_QTD=new RegExp('^\\s*([+-]?'+NUM+')(?:\\s|\\/|$)');
 function lineValue(line){
   if(/^\s*=\s*[\d.,]+\s*$/.test(line)) return 0;
   if(/^\s*TOTAL\s*=\s*[\d.,]+\s*$/i.test(line)) return 0;
-  if(/x\s*\d/i.test(line)) return 0;
+  if(RX_TEM_X.test(line)) return 0;
   // aceita espaço, barra (100/80) ou fim de linha logo depois da quantidade
   const m=line.match(RX_QTD);
   if(!m) return 0;
@@ -805,7 +808,7 @@ function groupByModel(body){
   let cabecalho='';
   (body||'').split('\n').forEach(l=>{
     if(!l.trim()) return;
-    if(/x\s*\d/i.test(l)) return;
+    if(RX_TEM_X.test(l)) return;
     const temNumFrente=/^\s*[+-]?\d/.test(l);
     if(!temNumFrente){
       cabecalho=l.trim();
